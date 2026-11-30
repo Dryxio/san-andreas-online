@@ -226,7 +226,16 @@ void CQuicGameplay::Pulse()
             if (bytes) stream->Write(reinterpret_cast<const char*>(net.buffer.data()), bytes);
             for (unsigned bit = 0; bit < bits % 8; ++bit) stream->WriteBit((net.buffer[bytes] & (0x80 >> bit)) != 0);
             stream->ResetReadPointer();
-            if (!g_pGame->ProcessGamePacket(kind, session.peer, stream, nullptr)) session.closed = true;
+            // Desktop UDP drops a packet that the translator or handler rejects and keeps the
+            // connection; the net server ignores the result. Closing here ended QUIC sessions a few
+            // seconds after join whenever a sync packet was stale (e.g. PLAYER_PURESYNC after the
+            // spawn bumped the sync time context, CElement::CanUpdateSync). Log the drop and carry on.
+            if (!g_pGame->ProcessGamePacket(kind, session.peer, stream, nullptr)) {
+                static unsigned long long droppedPackets = 0;
+                if (droppedPackets++ % 64 == 0)
+                    CLogger::LogPrintf("QUIC: dropped packet %u (%u bits) in stage %d, %llu drops so far\n",
+                                       kind, bits, static_cast<int>(session.stage), droppedPackets);
+            }
             g_pNetServer->DeallocateNetServerBitStream(stream);
         }
         if (!session.closed) { ++it; continue; }

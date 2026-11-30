@@ -26,6 +26,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"io"
+	"log"
 	"net"
 	"net/netip"
 	"os"
@@ -73,7 +74,13 @@ func findPeer(id C.uint64_t) *peer {
 }
 
 func registerPeer(c *quic.Conn, game *transport.GameplaySession) C.uint64_t {
-	p := &peer{game: game, conn: c, packets: make(chan transport.Frame, 8), outgoing: make(chan transport.Frame, 256), updates: make(chan update, 64)}
+	// A join streams hundreds of entity and resource packets at once. Sized so a
+	// burst waits for congestion control instead of closing the peer.
+	p := &peer{game: game, conn: c, packets: make(chan transport.Frame, 8), outgoing: make(chan transport.Frame, 8192), updates: make(chan update, 64)}
+	go func() {
+		<-c.Context().Done()
+		log.Printf("neon gameplay: peer %s closed: %v", c.RemoteAddr(), context.Cause(c.Context()))
+	}()
 	receive := func(next func() (transport.Frame, error)) {
 		for {
 			f, err := next()
@@ -340,13 +347,14 @@ func NeonGameSend(id C.uint64_t, kind C.uint8_t, bits C.uint32_t, buf *C.uint8_t
 	case 0:
 		p.sendMu.Lock()
 		defer p.sendMu.Unlock()
-		if p.queuedBytes+len(f.Payload) <= 2<<20 && len(p.outgoing) < cap(p.outgoing) {
+		if p.queuedBytes+len(f.Payload) <= 64<<20 && len(p.outgoing) < cap(p.outgoing) {
 			// The caller owns buf only for the duration of this call.
 			f.Payload = bytes.Clone(f.Payload)
 			p.queuedBytes += len(f.Payload)
 			p.outgoing <- f
 			return 1
 		}
+		log.Printf("neon gameplay: send queue full (%d frames, %d bytes queued)", len(p.outgoing), p.queuedBytes)
 		p.conn.CloseWithError(1, "gameplay send queue full")
 		return -1
 	case 1, 2:
