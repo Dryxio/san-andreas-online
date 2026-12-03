@@ -190,6 +190,8 @@ public:
     CClientEntity* AddChild(CClientEntity* pChild);
     bool           IsMyChild(CClientEntity* pEntity, bool bRecursive);
     bool           IsMyParent(CClientEntity* pEntity, bool bRecursive);
+    // A native pool may still hold a raw pointer after its client element is gone.
+    static bool    IsLiveAddress(const CClientEntity* entity);
     bool           IsBeingDeleted() { return m_bBeingDeleted; }
     void           SetBeingDeleted(bool bBeingDeleted) { m_bBeingDeleted = bBeingDeleted; }
     void           ClearChildren();

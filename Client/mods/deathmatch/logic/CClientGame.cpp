@@ -441,6 +441,10 @@ CClientGame::~CClientGame()
 {
     m_bBeingDeleted = true;
 
+    // Stop taking new draw references and restore the last temporary override.
+    g_pMultiplayer->SetGameEntityRenderHandler(nullptr);
+    StaticGameEntityRenderHandler(nullptr);
+
     // Never leave the native overlay above a disconnect/error dialog while
     // the client module is being torn down.
     EndConnectionLoading();
@@ -561,7 +565,6 @@ CClientGame::~CClientGame()
     g_pMultiplayer->SetGameProjectileDestructHandler(NULL);
     g_pMultiplayer->SetGameModelRemoveHandler(NULL);
     g_pMultiplayer->SetGameRunNamedAnimDestructorHandler(nullptr);
-    g_pMultiplayer->SetGameEntityRenderHandler(NULL);
     g_pMultiplayer->SetDrivebyAnimationHandler(nullptr);
     g_pMultiplayer->SetPedStepHandler(nullptr);
     g_pMultiplayer->SetVehicleWeaponHitHandler(nullptr);
@@ -3901,14 +3904,18 @@ void CClientGame::StaticGameRunNamedAnimDestructorHandler(class CTaskSimpleRunNa
 
 void CClientGame::StaticGameEntityRenderHandler(CEntitySAInterface* pGameEntity)
 {
-    static CClientObject* pMaterialObject = nullptr;
+    auto&          materialObject = g_pClientGame->m_RenderMaterialObject;
+    CClientObject* pMaterialObject = materialObject;
 
     if (pGameEntity)
     {
         CPools* pPools = g_pGame->GetPools();
         // Map to client entity and pass to the texture replacer
         CClientEntity* pClientEntity = pPools->GetClientEntity((DWORD*)pGameEntity);
-        if (pClientEntity)
+        // Validate the raw address before the first virtual call. Also check
+        // the association in case an address was reused for another element.
+        CEntity* pEntity = CClientEntity::IsLiveAddress(pClientEntity) && !pClientEntity->IsBeingDeleted() ? pClientEntity->GetGameEntity() : nullptr;
+        if (pEntity && pEntity->GetInterface() == pGameEntity)
         {
             int            iTypeMask;
             ushort         usModelId = 0xFFFF;
@@ -3939,9 +3946,9 @@ void CClientGame::StaticGameEntityRenderHandler(CEntitySAInterface* pGameEntity)
             {
                 if (pMaterialObject)
                     pMaterialObject->RestoreSAMPObjectMaterialsAfterRender();
-                pMaterialObject = pNextMaterialObject;
-                if (pMaterialObject)
-                    pMaterialObject->ApplySAMPObjectMaterialsForRender();
+                materialObject = pNextMaterialObject;
+                if (pNextMaterialObject)
+                    pNextMaterialObject->ApplySAMPObjectMaterialsForRender();
             }
             g_pGame->GetRenderWare()->SetRenderingClientEntity(pClientEntity, usModelId, iTypeMask);
             return;
@@ -3951,7 +3958,7 @@ void CClientGame::StaticGameEntityRenderHandler(CEntitySAInterface* pGameEntity)
     if (pMaterialObject)
     {
         pMaterialObject->RestoreSAMPObjectMaterialsAfterRender();
-        pMaterialObject = nullptr;
+        materialObject = nullptr;
     }
     g_pGame->GetRenderWare()->SetRenderingClientEntity(NULL, 0xFFFF, TYPE_MASK_WORLD);
 }

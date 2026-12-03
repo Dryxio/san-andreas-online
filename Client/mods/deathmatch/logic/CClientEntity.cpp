@@ -10,10 +10,21 @@
 
 #include "StdInc.h"
 #include <WorldLimits.h>
+#include <unordered_set>
 
 using std::list;
 
 extern CClientGame* g_pClientGame;
+
+namespace
+{
+    std::unordered_set<const CClientEntity*> liveEntityAddresses;
+}
+
+bool CClientEntity::IsLiveAddress(const CClientEntity* entity)
+{
+    return liveEntityAddresses.find(entity) != liveEntityAddresses.end();
+}
 
 #pragma warning(disable : 4355)  // warning C4355: 'this' : used in base member initializer list
 
@@ -57,11 +68,14 @@ CClientEntity::CClientEntity(ElementID ID) : ClassInit(this)
     m_pModelInfo = NULL;
 
     m_bWorldIgnored = false;
+    liveEntityAddresses.insert(this);
     g_pCore->UpdateDummyProgress();
 }
 
 CClientEntity::~CClientEntity()
 {
+    liveEntityAddresses.erase(this);
+
     // Make sure we won't get deleted later by the element deleter if we've been requested so
     if (m_bBeingDeleted)
     {
@@ -161,12 +175,6 @@ CClientEntity::~CClientEntity()
     g_pCore->GetGraphics()->GetRenderItemManager()->RemoveClientEntityRefs(this);
     g_pCore->UpdateDummyProgress();
 }
-
-// Static function
-// bool CClientEntity::IsValidEntity ( CClientEntity* pEntity )
-//{
-//    return MapContains ( ms_ValidEntityMap, pEntity );
-//}
 
 void CClientEntity::SetTypeName(const SString& name)
 {

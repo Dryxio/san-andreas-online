@@ -50,6 +50,7 @@
 #define INVALID_DOWNLOAD_PRIORITY_GROUP (INT_MIN)
 
 class CClientModelCacheManager;
+class CClientObject;
 class CClientDFF;
 class CClientIFP;
 class CClientTXD;
@@ -782,6 +783,7 @@ private:
     CClientGUIManager*         m_pGUIManager;
     CClientMarkerManager*      m_pMarkerManager;
     CClientObjectManager*      m_pObjectManager;
+    CClientEntityBasePtr<CClientObject> m_RenderMaterialObject;
     CClientPickupManager*      m_pPickupManager;
     CClientPlayerManager*      m_pPlayerManager;
     CClientDisplayManager*     m_pDisplayManager;
