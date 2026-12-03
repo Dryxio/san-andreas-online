@@ -24,7 +24,9 @@ namespace SharedUtil
         size_t privateMemorySize;
     };
 
-    bool TryGetProcessMemoryStats(ProcessMemoryStats& out);
+    // Address-space guards do not need the expensive per-page working-set breakdown.
+    // In this mode only virtualMemorySize is populated; all other fields remain zero.
+    bool TryGetProcessMemoryStats(ProcessMemoryStats& out, bool onlyVirtual = false);
 
     void SetMemoryAllocationFailureHandler();
 }  // namespace SharedUtil

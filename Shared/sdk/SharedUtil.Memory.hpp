@@ -82,7 +82,7 @@ void HandleMemoryAllocationFailure()
 
 namespace SharedUtil
 {
-    bool TryGetProcessMemoryStats(ProcessMemoryStats& out)
+    bool TryGetProcessMemoryStats(ProcessMemoryStats& out, bool onlyVirtual)
     {
         out = {};
 
@@ -94,6 +94,11 @@ namespace SharedUtil
             return false;
 
         out.virtualMemorySize = static_cast<size_t>(memoryStatus.ullTotalVirtual - memoryStatus.ullAvailVirtual);
+
+        // QueryWorkingSet walks every resident page and can stall the game thread.
+        // OOM guards only need the fresh address-space value above.
+        if (onlyVirtual)
+            return true;
 
         static std::vector<char> workingSetBuffer(2048 * sizeof(PSAPI_WORKING_SET_BLOCK) + sizeof(PSAPI_WORKING_SET_INFORMATION));
         auto                     workingSetInfo = reinterpret_cast<PSAPI_WORKING_SET_INFORMATION*>(workingSetBuffer.data());
@@ -154,6 +159,8 @@ namespace SharedUtil
 
         static const size_t pageSize = static_cast<size_t>(getpagesize());
         out.virtualMemorySize = info.virtual_size * pageSize;
+        if (onlyVirtual)
+            return true;
         out.residentMemorySize = info.resident_size * pageSize;
         return true;
 #else
@@ -174,6 +181,8 @@ namespace SharedUtil
         stat.close();
 
         out.virtualMemorySize = size * pageSize;
+        if (onlyVirtual)
+            return true;
         out.residentMemorySize = resident * pageSize;
         out.sharedMemorySize = shared * pageSize;
 

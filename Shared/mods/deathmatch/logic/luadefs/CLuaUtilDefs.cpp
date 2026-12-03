@@ -19,12 +19,17 @@
     #include "CRemoteCalls.h"
 #endif
 
-static auto GetProcessMemoryStats() -> std::optional<std::unordered_map<const char*, lua_Number>>
+static auto GetProcessMemoryStats(std::optional<bool> onlyVirtual) -> std::optional<std::unordered_map<const char*, lua_Number>>
 {
     ProcessMemoryStats memoryStats{};
 
-    if (TryGetProcessMemoryStats(memoryStats))
+    if (TryGetProcessMemoryStats(memoryStats, onlyVirtual.value_or(false)))
     {
+        // Omitted/false preserves the public detailed result. Do not report zero
+        // private/resident values when those counters were intentionally not read.
+        if (onlyVirtual.value_or(false))
+            return std::unordered_map<const char*, lua_Number>{{"virtual", memoryStats.virtualMemorySize}};
+
         return std::unordered_map<const char*, lua_Number>{
             {"virtual", memoryStats.virtualMemorySize},
             {"resident", memoryStats.residentMemorySize},
