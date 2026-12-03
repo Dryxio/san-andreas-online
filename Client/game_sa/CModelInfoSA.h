@@ -349,7 +349,7 @@ protected:
     static std::map<DWORD, unsigned short>                                      ms_ModelDefaultFlagsMap;
     static std::map<DWORD, BYTE>                                                ms_ModelDefaultAlphaTransparencyMap;
     static std::unordered_map<std::uint32_t, std::map<VehicleDummies, CVector>> ms_ModelDefaultDummiesPosition;
-    static std::map<CTimeInfoSAInterface*, CTimeInfoSAInterface*>               ms_ModelDefaultModelTimeInfo;
+    static std::map<CTimeInfoSAInterface*, CTimeInfoSAInterface>                ms_ModelDefaultModelTimeInfo;
     static std::unordered_map<DWORD, unsigned short>                            ms_OriginalObjectPropertiesGroups;
     static std::unordered_map<DWORD, std::pair<float, float>>                   ms_VehicleModelDefaultWheelSizes;
     static std::map<unsigned short, int>                                        ms_DefaultTxdIDMap;

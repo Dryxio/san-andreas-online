@@ -61,7 +61,7 @@ float                                                                CModelInfoS
 std::map<DWORD, unsigned short>                                      CModelInfoSA::ms_ModelDefaultFlagsMap;
 std::map<DWORD, BYTE>                                                CModelInfoSA::ms_ModelDefaultAlphaTransparencyMap;
 std::unordered_map<std::uint32_t, std::map<VehicleDummies, CVector>> CModelInfoSA::ms_ModelDefaultDummiesPosition;
-std::map<CTimeInfoSAInterface*, CTimeInfoSAInterface*>               CModelInfoSA::ms_ModelDefaultModelTimeInfo;
+std::map<CTimeInfoSAInterface*, CTimeInfoSAInterface>                CModelInfoSA::ms_ModelDefaultModelTimeInfo;
 std::unordered_map<DWORD, unsigned short>                            CModelInfoSA::ms_OriginalObjectPropertiesGroups;
 std::unordered_map<DWORD, std::pair<float, float>>                   CModelInfoSA::ms_VehicleModelDefaultWheelSizes;
 std::map<unsigned short, int>                                        CModelInfoSA::ms_DefaultTxdIDMap;
@@ -932,8 +932,7 @@ bool CModelInfoSA::SetTime(char cHourOn, char cHourOff)
 
     CTimeInfoSAInterface* pTime = &static_cast<CTimeModelInfoSAInterface*>(m_pInterface)->timeInfo;
 
-    if (!MapContains(ms_ModelDefaultModelTimeInfo, pTime))
-        MapSet(ms_ModelDefaultModelTimeInfo, pTime, new CTimeInfoSAInterface(pTime->m_nTimeOn, pTime->m_nTimeOff, pTime->m_wOtherTimeModel));
+    ms_ModelDefaultModelTimeInfo.try_emplace(pTime, *pTime);
 
     pTime->m_nTimeOn = cHourOn;
     pTime->m_nTimeOff = cHourOff;
@@ -958,10 +957,10 @@ bool CModelInfoSA::GetTime(char& cHourOn, char& cHourOff)
 
 void CModelInfoSA::StaticResetModelTimes()
 {
-    for (auto const& x : ms_ModelDefaultModelTimeInfo)
+    for (const auto& [time, original] : ms_ModelDefaultModelTimeInfo)
     {
-        x.first->m_nTimeOn = x.second->m_nTimeOn;
-        x.first->m_nTimeOff = x.second->m_nTimeOff;
+        time->m_nTimeOn = original.m_nTimeOn;
+        time->m_nTimeOff = original.m_nTimeOff;
     }
     ms_ModelDefaultModelTimeInfo.clear();
 }
@@ -2166,8 +2165,15 @@ void CModelInfoSA::DeallocateModel(void)
             delete reinterpret_cast<CClumpModelInfoSAInterface*>(CModelInfoSAInterface::ms_modelInfoPtrs[m_dwModelID]);
             break;
         case eModelInfoType::TIME:
-            delete reinterpret_cast<CTimeModelInfoSAInterface*>(CModelInfoSAInterface::ms_modelInfoPtrs[m_dwModelID]);
+        {
+            auto* timedModel = reinterpret_cast<CTimeModelInfoSAInterface*>(CModelInfoSAInterface::ms_modelInfoPtrs[m_dwModelID]);
+            // The reconnect path restores this registry by address. Drop the
+            // entry before freeing a runtime model or recycling its slot.
+            if (timedModel)
+                ms_ModelDefaultModelTimeInfo.erase(&timedModel->timeInfo);
+            delete timedModel;
             break;
+        }
         default:
             break;
     }
