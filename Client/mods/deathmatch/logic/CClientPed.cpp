@@ -7052,14 +7052,14 @@ bool CClientPed::HasNativeCollisionGroundSupport()
     CColPoint*  collision{};
     const bool  hit = g_pGame->GetWorld()->ProcessLineOfSight(&start, &end, &collision, nullptr, flags);
     const float lineRootDelta = hit && collision ? position.fZ - collision->GetPosition().fZ : std::numeric_limits<float>::infinity();
-    CVector     groundProbePosition = position;
-    const float groundZ = g_pGame->GetWorld()->FindGroundZFor3DPosition(&groundProbePosition);
-    const float groundRootDelta = std::isfinite(groundZ) ? position.fZ - groundZ : std::numeric_limits<float>::infinity();
     const bool  lineSupported = hit && collision && lineRootDelta >= minimumRootDelta && lineRootDelta <= maximumRootDelta;
     const bool  supported = lineSupported;
     const float feetDelta = lineRootDelta - baseOffset;
     if (IsNativeCollisionResidencyTraceEnabled())
     {
+        CVector     groundProbePosition = position;
+        const float groundZ = g_pGame->GetWorld()->FindGroundZFor3DPosition(&groundProbePosition);
+        const float groundRootDelta = std::isfinite(groundZ) ? position.fZ - groundZ : std::numeric_limits<float>::infinity();
         g_pCore->GetConsole()->Printf(
             "[native-collision-residency][ground-probe] ped=%u model=%lu pos=(%.3f,%.3f,%.3f) lineHit=%s lineDelta=%.3f groundZ=%.3f groundDelta=%.3f "
             "baseOffset=%.3f feetDelta=%.3f range=(%.3f,%.3f) source=%s ready=%s",
