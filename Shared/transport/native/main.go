@@ -58,6 +58,8 @@ type peer struct {
 	updates     chan update
 	sendMu      sync.Mutex
 	queuedBytes int
+	pollMu      sync.Mutex
+	held        *transport.Frame // a polled message larger than the caller's buffer
 }
 
 var handles = struct {
@@ -102,6 +104,9 @@ func registerPeer(c *quic.Conn, game *transport.GameplaySession) C.uint64_t {
 				return
 			case f := <-p.outgoing:
 				if err := game.SendOrdered(f); err != nil {
+					// Later ordered messages depend on this one; end the session visibly.
+					log.Printf("neon gameplay: ordered send to %s failed: %v", c.RemoteAddr(), err)
+					c.CloseWithError(1, "gameplay ordered send failed")
 					return
 				}
 				p.sendMu.Lock()
@@ -313,38 +318,100 @@ func NeonGameClose(id C.uint64_t) {
 	}
 }
 
+// nextFrame returns the held message, or the next received one, or nil.
+func (p *peer) nextFrame() *transport.Frame {
+	if p.held != nil {
+		return p.held
+	}
+	select {
+	case f := <-p.packets:
+		p.held = &f
+		return p.held
+	default:
+		return nil
+	}
+}
+
+func deliver(f *transport.Frame, kind *C.uint8_t, bits *C.uint32_t, buf *C.uint8_t) {
+	*kind = C.uint8_t(f.Kind)
+	*bits = C.uint32_t(f.Bits)
+	copy(unsafe.Slice((*byte)(unsafe.Pointer(buf)), len(f.Payload)), f.Payload)
+}
+
 // NeonGamePoll returns one complete frame (1), empty (0), or disconnected (-1).
-// The caller supplies a reusable buffer at least 256 KiB in size.
+// The caller supplies a reusable buffer at least 256 KiB in size. A reassembled
+// message that does not fit closes the connection; use NeonGamePollEx to
+// receive messages larger than 256 KiB.
 //
 //export NeonGamePoll
 func NeonGamePoll(id C.uint64_t, kind *C.uint8_t, bits *C.uint32_t, buf *C.uint8_t, capacity C.int) C.int {
 	p := findPeer(id)
-	if p == nil || kind == nil || bits == nil || buf == nil || capacity < 256<<10 || p.conn.Context().Err() != nil {
+	if p == nil || kind == nil || bits == nil || buf == nil || capacity < transport.MaxFrame || p.conn.Context().Err() != nil {
 		return -1
 	}
-	select {
-	case f := <-p.packets:
-		*kind = C.uint8_t(f.Kind)
-		*bits = C.uint32_t(f.Bits)
-		copy(unsafe.Slice((*byte)(unsafe.Pointer(buf)), len(f.Payload)), f.Payload)
-		return 1
-	default:
+	p.pollMu.Lock()
+	defer p.pollMu.Unlock()
+	f := p.nextFrame()
+	if f == nil {
 		return 0
 	}
+	if len(f.Payload) > int(capacity) {
+		p.held = nil
+		log.Printf("neon gameplay: %d-byte message exceeds the poll buffer", len(f.Payload))
+		p.conn.CloseWithError(1, "gameplay message exceeds receive buffer")
+		return -1
+	}
+	p.held = nil
+	deliver(f, kind, bits, buf)
+	return 1
+}
+
+// NeonGamePollEx behaves like NeonGamePoll, but returns 2 when the next
+// message is larger than capacity. It then stores the message kind and bit
+// count, keeps the message, and returns it once the caller polls again with a
+// buffer of at least (bits + 7) / 8 bytes. Messages never exceed 64 MiB.
+//
+//export NeonGamePollEx
+func NeonGamePollEx(id C.uint64_t, kind *C.uint8_t, bits *C.uint32_t, buf *C.uint8_t, capacity C.int) C.int {
+	p := findPeer(id)
+	if p == nil || kind == nil || bits == nil || buf == nil || capacity < transport.MaxFrame || p.conn.Context().Err() != nil {
+		return -1
+	}
+	p.pollMu.Lock()
+	defer p.pollMu.Unlock()
+	f := p.nextFrame()
+	if f == nil {
+		return 0
+	}
+	if len(f.Payload) > int(capacity) {
+		*kind = C.uint8_t(f.Kind)
+		*bits = C.uint32_t(f.Bits)
+		return 2
+	}
+	p.held = nil
+	deliver(f, kind, bits, buf)
+	return 1
 }
 
 // NeonGameSend maps mode 0 to ordered delivery, 1 to an update and 2 to a
 // sequenced update. Returns 1 for accepted, 0 for an unsent update, -1 on error.
+// Ordered messages up to 64 MiB are fragmented for NGP2 peers. An ordered
+// message the peer cannot receive returns -1; the caller must not continue
+// the session as if it had been delivered.
 //
 //export NeonGameSend
 func NeonGameSend(id C.uint64_t, kind C.uint8_t, bits C.uint32_t, buf *C.uint8_t, mode, channel C.uint8_t) C.int {
 	p := findPeer(id)
-	if p == nil || p.conn.Context().Err() != nil || bits > (256<<10)*8 || (bits != 0 && buf == nil) {
+	if p == nil || p.conn.Context().Err() != nil || bits > transport.MaxMessage*8 || (bits != 0 && buf == nil) {
 		return -1
 	}
 	f := transport.Frame{Kind: byte(kind), Bits: uint32(bits), Payload: unsafe.Slice((*byte)(unsafe.Pointer(buf)), (int(bits)+7)/8)}
 	switch mode {
 	case 0:
+		if f.Kind == transport.FragmentKind || !p.game.CanSendOrdered(f.Bits) {
+			log.Printf("neon gameplay: %d-byte ordered message for kind %d exceeds what the peer accepts", len(f.Payload), f.Kind)
+			return -1
+		}
 		p.sendMu.Lock()
 		defer p.sendMu.Unlock()
 		if p.queuedBytes+len(f.Payload) <= 64<<20 && len(p.outgoing) < cap(p.outgoing) {
@@ -358,7 +425,7 @@ func NeonGameSend(id C.uint64_t, kind C.uint8_t, bits C.uint32_t, buf *C.uint8_t
 		p.conn.CloseWithError(1, "gameplay send queue full")
 		return -1
 	case 1, 2:
-		if channel >= 5 || len(f.Payload) > 65527 {
+		if channel >= 5 || len(f.Payload) > 65527 || f.Kind == transport.FragmentKind {
 			return 0
 		}
 		f.Payload = bytes.Clone(f.Payload)

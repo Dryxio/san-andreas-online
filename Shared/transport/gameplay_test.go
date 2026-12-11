@@ -5,6 +5,8 @@ import (
 	"context"
 	"crypto/x509"
 	"encoding/binary"
+	"errors"
+	"io"
 	"testing"
 	"time"
 )
@@ -94,5 +96,126 @@ func TestGameplayReadyRequiresAcceptedCredential(t *testing.T) {
 	defer conn.CloseWithError(0, "")
 	if _, err := OpenGameplay(ctx, conn); err == nil {
 		t.Fatal("unapproved peer reported ready")
+	}
+}
+
+func openGameplayPair(t *testing.T, ctx context.Context, clientPreface string) (client, server *GameplaySession) {
+	t.Helper()
+	serverCA, installs := newAuthority(t), newAuthority(t)
+	ln, err := Listen("127.0.0.1:0", serverCA.issue(t, x509.ExtKeyUsageServerAuth), installs.roots)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	clientConn, err := Dial(ctx, ln.Addr().String(), "127.0.0.1", installs.issue(t, x509.ExtKeyUsageClientAuth), serverCA.roots)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { clientConn.CloseWithError(0, "") })
+	serverConn, err := ln.Accept(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { serverConn.CloseWithError(0, "") })
+	type result struct {
+		session *GameplaySession
+		err     error
+	}
+	opened := make(chan result, 1)
+	go func() {
+		if clientPreface == prefaceV2 {
+			s, e := OpenGameplay(ctx, clientConn)
+			opened <- result{s, e}
+			return
+		}
+		// An NGP1 client written before ordered-message fragments existed.
+		stream, e := clientConn.OpenStreamSync(ctx)
+		if e == nil {
+			_, e = stream.Write([]byte(clientPreface))
+		}
+		var reply [4]byte
+		if e == nil {
+			_, e = io.ReadFull(stream, reply[:])
+		}
+		if e == nil && string(reply[:]) != clientPreface {
+			e = errors.New("server did not echo the NGP1 preface")
+		}
+		opened <- result{&GameplaySession{conn: clientConn, ordered: stream}, e}
+	}()
+	server, err = AcceptGameplay(ctx, serverConn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := <-opened
+	if r.err != nil {
+		t.Fatal(r.err)
+	}
+	return r.session, server
+}
+
+func TestGameplayFragmentsLargeOrderedMessages(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	client, server := openGameplayPair(t, ctx, prefaceV2)
+	if !client.Fragments() || !server.Fragments() {
+		t.Fatal("NGP2 peers did not negotiate fragments")
+	}
+	for _, size := range []int{MaxFrame, MaxFrame + 1, 3*MaxFrame + 17, 2 * MaxFrame} {
+		payload := make([]byte, size)
+		for i := range payload {
+			payload[i] = byte(i * 31)
+		}
+		bits := uint32(size)*8 - 3 // keep a partial final byte
+		payload[size-1] &= 0xe0
+		big := Frame{Kind: 30, Bits: bits, Payload: payload}
+		small := Frame{Kind: 31, Bits: 8, Payload: []byte{0x5a}}
+		for _, ends := range [][2]*GameplaySession{{server, client}, {client, server}} {
+			done := make(chan error, 1)
+			go func() {
+				err := ends[0].SendOrdered(big)
+				if err == nil {
+					err = ends[0].SendOrdered(small)
+				}
+				done <- err
+			}()
+			got, err := ends[1].ReadOrdered()
+			if err != nil || got.Kind != big.Kind || got.Bits != big.Bits || !bytes.Equal(got.Payload, big.Payload) {
+				t.Fatalf("size %d: reassembled kind=%d bits=%d len=%d err=%v", size, got.Kind, got.Bits, len(got.Payload), err)
+			}
+			got, err = ends[1].ReadOrdered()
+			if err != nil || got.Kind != small.Kind || !bytes.Equal(got.Payload, small.Payload) {
+				t.Fatalf("message after fragments: %v %v", got, err)
+			}
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := server.SendOrdered(Frame{Kind: FragmentKind, Bits: 8, Payload: []byte{1}}); err == nil {
+		t.Fatal("reserved fragment kind was accepted as a message")
+	}
+	if server.CanSendOrdered(MaxMessage*8 + 1) {
+		t.Fatal("message above MaxMessage accepted")
+	}
+}
+
+func TestGameplayLegacyPeerRejectsOversizedSend(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	client, server := openGameplayPair(t, ctx, prefaceV1)
+	if server.Fragments() {
+		t.Fatal("NGP1 peer negotiated fragments")
+	}
+	big := Frame{Kind: 30, Bits: (MaxFrame + 1) * 8, Payload: make([]byte, MaxFrame+1)}
+	if err := server.SendOrdered(big); !errors.Is(err, ErrMessageTooLarge) {
+		t.Fatalf("oversized send to NGP1 peer: %v", err)
+	}
+	// The failed send is reported without corrupting the stream.
+	f := Frame{Kind: 21, Bits: 8, Payload: []byte{7}}
+	if err := server.SendOrdered(f); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := client.ReadOrdered(); err != nil || got.Kind != 21 {
+		t.Fatalf("frame after rejected send: %v %v", got, err)
 	}
 }

@@ -14,7 +14,16 @@ type Frame struct {
 	Payload []byte
 }
 
-const maxPayload = 256 << 10
+const (
+	// MaxFrame bounds a single stream frame or datagram payload.
+	MaxFrame = 256 << 10
+	// MaxMessage bounds an ordered message reassembled from fragments.
+	MaxMessage = 64 << 20
+	// FragmentKind marks a leading piece of an ordered message larger than
+	// MaxFrame. It is never a game packet ID.
+	FragmentKind = 0xff
+	maxPayload   = MaxFrame
+)
 
 func payloadSize(bits uint32) (int, error) {
 	if bits > maxPayload*8 {

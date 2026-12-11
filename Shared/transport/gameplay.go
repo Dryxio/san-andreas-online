@@ -27,7 +27,21 @@ type GameplaySession struct {
 	datagramReadMu  sync.Mutex
 	sent            [gameChannels]uint64
 	received        [gameChannels]uint64
+	fragments       bool   // both ends negotiated NGP2 ordered-message fragments
+	partial         []byte // leading fragments of the ordered message being read
 }
+
+// ErrMessageTooLarge reports an ordered message the peer cannot receive. The
+// caller must treat it as a failed reliable send, never as a dropped update.
+var ErrMessageTooLarge = errors.New("Neon ordered message exceeds the peer's frame limit")
+
+// Preface versions. NGP1 peers exchange single frames of at most MaxFrame
+// bytes. NGP2 peers additionally split larger ordered messages into
+// FragmentKind frames followed by one final frame carrying the real kind.
+const (
+	prefaceV1 = "NGP1"
+	prefaceV2 = "NGP2"
+)
 
 // OpenGameplay opens the single bidirectional ordered stream. Its preface also
 // makes the stream visible to the server before the first application packet.
@@ -70,42 +84,76 @@ func handshakeGameplay(ctx context.Context, conn *quic.Conn, stream *quic.Stream
 		}
 		stream.SetDeadline(time.Time{})
 	}()
-	write := func() error {
-		_, err := stream.Write([]byte("NGP1"))
-		return err
-	}
-	read := func() error {
+	// The client offers NGP2. The server answers with the version both ends
+	// support, so an NGP1 client keeps the single-frame wire format.
+	readPreface := func() (string, error) {
 		var preface [4]byte
 		if _, err := io.ReadFull(stream, preface[:]); err != nil {
-			return err
+			return "", err
 		}
-		if string(preface[:]) != "NGP1" {
-			return errors.New("invalid gameplay preface")
+		if v := string(preface[:]); v == prefaceV1 || v == prefaceV2 {
+			return v, nil
 		}
-		return nil
+		return "", errors.New("invalid gameplay preface")
 	}
-	first, second := read, write
+	writePreface := func(v string) error {
+		_, err := stream.Write([]byte(v))
+		return err
+	}
+	var version string
+	var err error
 	if client {
-		first, second = write, read
-	}
-	err := first()
-	if err == nil {
-		err = second()
+		if err = writePreface(prefaceV2); err == nil {
+			version, err = readPreface()
+		}
+	} else if version, err = readPreface(); err == nil {
+		err = writePreface(version)
 	}
 	if err != nil {
 		conn.CloseWithError(1, "gameplay handshake failed")
 		return nil, err
 	}
-	return &GameplaySession{conn: conn, ordered: stream}, nil
+	return &GameplaySession{conn: conn, ordered: stream, fragments: version == prefaceV2}, nil
+}
+
+// Fragments reports whether ordered messages larger than MaxFrame can be sent.
+func (s *GameplaySession) Fragments() bool { return s.fragments }
+
+// CanSendOrdered reports whether SendOrdered accepts a message of this size.
+func (s *GameplaySession) CanSendOrdered(bits uint32) bool {
+	return bits <= MaxFrame*8 || (s.fragments && bits <= MaxMessage*8)
 }
 
 func (s *GameplaySession) Close() error { return s.conn.CloseWithError(0, "") }
 
+// SendOrdered delivers one reliable message. Messages larger than MaxFrame
+// are split into consecutive frames while holding the stream, so no other
+// message can interleave with its pieces.
 func (s *GameplaySession) SendOrdered(f Frame) error {
-	wire, err := f.MarshalBinary()
+	if f.Kind == FragmentKind {
+		return errors.New("reserved Neon frame kind")
+	}
+	if uint64(len(f.Payload)) != (uint64(f.Bits)+7)/8 {
+		return errors.New("Neon frame length does not match its payload")
+	}
+	if !s.CanSendOrdered(f.Bits) {
+		return ErrMessageTooLarge
+	}
+	var wire []byte
+	payload := f.Payload
+	for len(payload) > MaxFrame {
+		piece, err := Frame{Kind: FragmentKind, Bits: MaxFrame * 8, Payload: payload[:MaxFrame]}.MarshalBinary()
+		if err != nil {
+			return err
+		}
+		wire = append(wire, piece...)
+		payload = payload[MaxFrame:]
+	}
+	last, err := Frame{Kind: f.Kind, Bits: f.Bits - uint32(len(f.Payload)-len(payload))*8, Payload: payload}.MarshalBinary()
 	if err != nil {
 		return err
 	}
+	wire = append(wire, last...)
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	if _, err = s.ordered.Write(wire); err != nil {
@@ -115,14 +163,41 @@ func (s *GameplaySession) SendOrdered(f Frame) error {
 	return err
 }
 
+// ReadOrdered returns the next complete reliable message, reassembling
+// fragments up to MaxMessage bytes.
 func (s *GameplaySession) ReadOrdered() (Frame, error) {
 	s.readMu.Lock()
 	defer s.readMu.Unlock()
-	frame, err := ReadFrame(s.ordered)
-	if err != nil {
-		s.conn.CloseWithError(1, "gameplay stream ended")
+	for {
+		frame, err := ReadFrame(s.ordered)
+		if err == nil && frame.Kind == FragmentKind {
+			switch {
+			case !s.fragments:
+				err = errors.New("unnegotiated Neon fragment")
+			case frame.Bits != MaxFrame*8:
+				err = errors.New("invalid Neon fragment length")
+			case len(s.partial)+len(frame.Payload) > MaxMessage:
+				err = errors.New("Neon ordered message exceeds the message limit")
+			default:
+				s.partial = append(s.partial, frame.Payload...)
+				continue
+			}
+		}
+		if err == nil && len(s.partial) > 0 {
+			if len(s.partial)+len(frame.Payload) > MaxMessage {
+				err = errors.New("Neon ordered message exceeds the message limit")
+			} else {
+				frame.Bits += uint32(len(s.partial)) * 8
+				frame.Payload = append(s.partial, frame.Payload...)
+				s.partial = nil
+			}
+		}
+		if err != nil {
+			s.partial = nil
+			s.conn.CloseWithError(1, "gameplay stream ended")
+		}
+		return frame, err
 	}
-	return frame, err
 }
 
 // SendUpdate uses QUIC DATAGRAM. Unsequenced packets can arrive in any order.

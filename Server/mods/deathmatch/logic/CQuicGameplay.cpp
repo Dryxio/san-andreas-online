@@ -13,6 +13,10 @@
 
 namespace {
 using Clock = std::chrono::steady_clock;
+// NeonGamePollEx needs at least one frame of buffer and asks for more (up to
+// the transport's 64 MiB message limit) when a fragmented message arrives.
+constexpr size_t QUIC_FRAME_BUFFER = 256 << 10;
+constexpr size_t QUIC_MAX_MESSAGE = 64 << 20;
 enum class Stage { JoinData, Admitting, InGameNotice, InitialData, Playing };
 struct Session {
     GamePeer peer;
@@ -104,7 +108,7 @@ bool CQuicGameplay::Start(CMainConfig& config)
     LOAD(stop, "NeonGameStopListen");
     LOAD(accept, "NeonGameAccept");
     LOAD(info, "NeonGamePeerInfo");
-    LOAD(poll, "NeonGamePoll");
+    LOAD(poll, "NeonGamePollEx");
     LOAD(send, "NeonGameSend");
     LOAD(close, "NeonGameClose");
 #undef LOAD
@@ -118,7 +122,7 @@ bool CQuicGameplay::Start(CMainConfig& config)
         return false;
     }
     m_impl = std::move(impl);
-    m_impl->buffer.resize(256 << 10);
+    m_impl->buffer.resize(QUIC_FRAME_BUFFER);
     auto& net = *m_impl;
     net.worker = std::thread([&net] {
         while (auto handle = net.accept(net.listener)) {
@@ -163,7 +167,20 @@ bool CQuicGameplay::Send(const GamePeer& peer, unsigned char kind, NetBitStreamI
     auto it = m_impl->sessions.find(peer.Handle());
     if (it == m_impl->sessions.end() || it->second.closed) return false;
     int mode = reliability == PACKET_RELIABILITY_UNRELIABLE ? 1 : reliability == PACKET_RELIABILITY_UNRELIABLE_SEQUENCED ? 2 : 0;
-    if (m_impl->send(peer.Handle(), kind, stream.GetNumberOfBitsUsed(), stream.GetData(), mode, ordering) != 1) return false;
+    const int result = m_impl->send(peer.Handle(), kind, stream.GetNumberOfBitsUsed(), stream.GetData(), mode, ordering);
+    if (result != 1)
+    {
+        // An unsent update is disposable. A reliable packet that cannot be delivered (too large for
+        // the peer, full send queue or closed connection) would leave the client with missing
+        // entities or resources, so end the session instead of continuing silently.
+        if (result < 0 || mode == 0)
+        {
+            CLogger::LogPrintf("QUIC: reliable packet %u (%u bytes) could not be sent; closing the session\n", kind,
+                               stream.GetNumberOfBytesUsed());
+            it->second.closed = true;
+        }
+        return false;
+    }
     auto& stage = it->second.stage;
     if (kind == PACKET_ID_SERVER_JOIN_COMPLETE && stage == Stage::Admitting) stage = Stage::InGameNotice;
     if (kind == PACKET_ID_SERVER_JOINEDGAME && stage == Stage::InGameNotice) stage = Stage::InitialData;
@@ -204,7 +221,15 @@ void CQuicGameplay::Pulse()
         for (unsigned i = 0; !session.closed && i < 32; ++i) {
             uint8_t kind = 0;
             uint32_t bits = 0;
-            int result = net.poll(it->first, &kind, &bits, net.buffer.data(), net.buffer.size());
+            int result = net.poll(it->first, &kind, &bits, net.buffer.data(), static_cast<int>(net.buffer.size()));
+            if (result == 2) {
+                // A reassembled message is larger than the buffer; grow it and poll again.
+                const size_t needed = (static_cast<size_t>(bits) + 7) / 8;
+                if (needed > QUIC_MAX_MESSAGE) { session.closed = true; break; }
+                net.buffer.resize(needed);
+                result = net.poll(it->first, &kind, &bits, net.buffer.data(), static_cast<int>(net.buffer.size()));
+                if (result == 2) { session.closed = true; break; }
+            }
             if (result == 0) break;
             auto* player = players->Get(session.peer);
             // Android begins disposable on-foot sync after SERVER_JOIN_COMPLETE.
@@ -237,6 +262,10 @@ void CQuicGameplay::Pulse()
                                        kind, bits, static_cast<int>(session.stage), droppedPackets);
             }
             g_pNetServer->DeallocateNetServerBitStream(stream);
+            if (net.buffer.size() > QUIC_FRAME_BUFFER) {
+                net.buffer.resize(QUIC_FRAME_BUFFER);
+                net.buffer.shrink_to_fit();
+            }
         }
         if (!session.closed) { ++it; continue; }
         if (auto* player = players->Get(session.peer)) {
