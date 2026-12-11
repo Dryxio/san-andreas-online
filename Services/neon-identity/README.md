@@ -427,6 +427,8 @@ Leave `<disableac></disableac>` empty to keep stock anticheat on. Make the game 
 
 3. Restart the game server. Players sign in through a launcher configured for the same issuer. Every join on this server requires a hardware-verified Android ticket. The normal anti-cheat checks also apply.
 
+The ticket is bound to the hardware key the issuer attested. At connection time the server sends a fresh nonce, and the launcher must sign it with that key before the ticket is accepted. A ticket copied to another device is refused. [Join-time key proof](../../Client/android/identity/README.md#join-time-key-proof)
+
 **Choosing the settings**
 
 - **Empty, omitted or `disabled` `neon_auth`** turns off Neon Identity tickets. Android clients can still join if they match the game protocol and pass the server’s usual checks.
@@ -449,7 +451,7 @@ Set this object as `NEON_ANDROID_ADMISSION`. Generate a separate Ed25519 key pai
 
 Integrate the [launcher ticket client](../../Client/android/identity/README.md) in a build pointed at this issuer. The existing session and endpoint authorization checks run before the issuer creates a challenge. Each challenge expires in 60 seconds. A new request replaces the previous challenge for the same login session, server ID and endpoint. Submitting a matching proof consumes the challenge atomically, including when verification fails. Obtain a fresh challenge to retry. Verifier failure prevents ticket issuance.
 
-The verifier uses Google's Android Key Attestation library 0.4. It checks the chain, revocation, expected package, signer, minimum version, locked verified boot, hardware security level, nonce and possession of the signing key. The same Neon ticket format and game-server checks apply after verification. The proof covers an issuer ticket request. The game transport must independently establish a connection before the server can consume the ticket. [Android hardware key attestation](https://developer.android.com/privacy-and-security/security-key-attestation)
+The verifier uses Google's Android Key Attestation library 0.4. It checks the chain, revocation, expected package, signer, minimum version, locked verified boot, hardware security level, nonce and possession of the signing key, then prints the attested public key. The issuer places that P-256 key in the ticket's `cnf.jwk` claim. The game server accepts the ticket only with a signature from the same key over a nonce it issued for that connection, so the ticket cannot be handed to another client. [Android hardware key attestation](https://developer.android.com/privacy-and-security/security-key-attestation)
 
 ## Android install credentials for QUIC
 

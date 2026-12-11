@@ -1,6 +1,6 @@
 import { resolvePublicHost, resolvePublicEndpoint, type PublicHostResolver } from "./server-public-host.js";
 
-import { androidProofSchema, verifyAndroidProof } from "./android-admission.js";
+import { androidProofSchema, verifyAndroidProof, type AndroidKeyJwk } from "./android-admission.js";
 import { playIntegrityDecoder, registerInstallEnrollment, type DecodeInstallToken } from "./android-install.js";
 import { InstallCertificateAuthority } from "./install-certificate.js";
 
@@ -575,6 +575,7 @@ export async function buildApp(dependencies: AppDependencies) {
                 return reply.code(403).send({ error: "server_endpoint_not_allowed" });
             }
             let verifiedAndroidSigner: TicketSigner | undefined;
+            let androidKey: AndroidKeyJwk | undefined;
             const android = config.androidAdmission;
             if (android?.server_ids.includes(parsed.data.server_id)) {
                 if (!androidTicketSigner) return reply.code(503).send({ error: "android_verifier_unavailable" });
@@ -591,9 +592,9 @@ export async function buildApp(dependencies: AppDependencies) {
                     return reply.code(403).send({ error: "invalid_android_challenge" });
                 }
                 try {
-                    if (!await (dependencies.androidVerifier ?? verifyAndroidProof)(android, proof)) {
-                        return reply.code(403).send({ error: "android_proof_rejected" });
-                    }
+                    const key = await (dependencies.androidVerifier ?? verifyAndroidProof)(android, proof);
+                    if (!key) return reply.code(403).send({ error: "android_proof_rejected" });
+                    androidKey = key;
                 } catch {
                     return reply.code(503).send({ error: "android_verifier_unavailable" });
                 }
@@ -605,7 +606,7 @@ export async function buildApp(dependencies: AppDependencies) {
                 parsed.data.server_id,
                 parsed.data.server_endpoint,
                 currentTime,
-                verifiedAndroidSigner ? "hardware-key-v1" : undefined,
+                verifiedAndroidSigner ? androidKey : undefined,
             );
             return { ticket: signed.ticket, expires_at: signed.expiresAt.toISOString() };
         },

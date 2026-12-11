@@ -563,6 +563,8 @@ private:
     CElementDeleter             m_ElementDeleter;
     CConnectHistory             m_FloodProtect;
     CNeonIdentityTicketVerifier m_neonIdentityTicketVerifier;
+    // android-required: per-connection nonce the client signs with its attested key at join.
+    std::map<GamePeer, std::pair<std::string, long long>> m_androidJoinNonces;
     CLuaManager*                m_pLuaManager;
     CScriptDebugging*           m_pScriptDebugging;
     CConsole*                   m_pConsole;

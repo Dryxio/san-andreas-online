@@ -548,7 +548,8 @@ describe("Neon Identity HTTP contract", () => {
         expect((await send(fresh, secondSession)).statusCode).toBe(403);
         expect((await send(fresh, session, "127.0.0.1:22004")).statusCode).toBe(403);
         expect(androidVerifier).not.toHaveBeenCalled();
-        androidVerifier.mockResolvedValue(true);
+        const attested = { kty: "EC", crv: "P-256", x: "A".repeat(43), y: "B".repeat(43) } as const;
+        androidVerifier.mockResolvedValue(attested);
         const replies = await Promise.all([send(fresh), send(fresh)]);
         expect(replies.map(reply => reply.statusCode).sort()).toEqual([200, 403]);
         expect(androidVerifier).toHaveBeenCalledTimes(1);
@@ -556,11 +557,13 @@ describe("Neon Identity HTTP contract", () => {
         const mobile = await jwtVerify(ticket, pair.publicKey, { currentDate: now });
         expect(mobile.protectedHeader.kid).toBe("mobile-v1");
         expect(mobile.payload.android_admission).toBe("hardware-key-v1");
+        expect(mobile.payload.cnf).toEqual({ jwk: attested });
         const ordinary = await jwtVerify(desktop.json().ticket, publicKey, { currentDate: now });
         expect(ordinary.payload).not.toHaveProperty("android_admission");
+        expect(ordinary.payload).not.toHaveProperty("cnf");
         await expect(jwtVerify(ticket, publicKey, { currentDate: now })).rejects.toThrow();
         await expect(jwtVerify(desktop.json().ticket, pair.publicKey, { currentDate: now })).rejects.toThrow();
-        androidVerifier.mockResolvedValue(false);
+        androidVerifier.mockResolvedValue(null);
         expect((await send(await challenge())).statusCode).toBe(403);
         androidVerifier.mockRejectedValue(new Error("offline"));
         expect((await send(await challenge())).statusCode).toBe(503);

@@ -12,8 +12,13 @@
 #include "StdInc.h"
 #include "CNeonIdentityTicket.h"
 
+#include <cryptopp/asn.h>
 #include <cryptopp/base64.h>
+#include <cryptopp/dsa.h>
+#include <cryptopp/eccrypto.h>
 #include <cryptopp/filters.h>
+#include <cryptopp/oids.h>
+#include <cryptopp/osrng.h>
 #include <cryptopp/xed25519.h>
 #include <json.h>
 
@@ -141,6 +146,20 @@ namespace
 
         value = static_cast<std::time_t>(numericValue);
         return true;
+    }
+
+    // Reads the RFC 7800 confirmation key {"cnf":{"jwk":{"kty":"EC","crv":"P-256","x":..,"y":..}}}.
+    bool ReadAndroidConfirmationKey(json_object* payload, std::string& x, std::string& y)
+    {
+        json_object* cnf = nullptr;
+        json_object* jwk = nullptr;
+        if (!json_object_object_get_ex(payload, "cnf", &cnf) || !cnf || json_object_get_type(cnf) != json_type_object ||
+            !json_object_object_get_ex(cnf, "jwk", &jwk) || !jwk || json_object_get_type(jwk) != json_type_object)
+            return false;
+
+        std::string kty, crv, encodedX, encodedY;
+        return ReadStringClaim(jwk, "kty", kty) && kty == "EC" && ReadStringClaim(jwk, "crv", crv) && crv == "P-256" && ReadStringClaim(jwk, "x", encodedX) &&
+               ReadStringClaim(jwk, "y", encodedY) && DecodeBase64Url(encodedX, x) && x.size() == 32 && DecodeBase64Url(encodedY, y) && y.size() == 32;
     }
 
     bool IsCanonicalIpv4Endpoint(const std::string& value)
@@ -271,7 +290,52 @@ bool CNeonIdentityTicketVerifier::ConfigureOfficial(const std::string& audience,
     return true;
 }
 
-bool CNeonIdentityTicketVerifier::VerifyAndConsume(const std::string& ticket, SNeonIdentityClaims& claims, std::string& error, bool requireAndroidAdmission)
+std::string CNeonIdentityTicketVerifier::AndroidJoinMessage(const std::string& nonce, const std::string& ticketId)
+{
+    std::string message("neon-android-join-v1");
+    message.push_back('\0');
+    message += nonce;
+    message += ticketId;
+    return message;
+}
+
+bool CNeonIdentityTicketVerifier::VerifyAndroidKeyPossession(const std::string& x, const std::string& y, const std::string& nonce, const std::string& ticketId,
+                                                             const std::string& derSignature) noexcept
+{
+    if (x.size() != 32 || y.size() != 32 || nonce.size() != ANDROID_JOIN_NONCE_LENGTH || derSignature.empty() ||
+        derSignature.size() > MAX_ANDROID_JOIN_SIGNATURE_LENGTH)
+        return false;
+
+    try
+    {
+        using Ecdsa = CryptoPP::ECDSA<CryptoPP::ECP, CryptoPP::SHA256>;
+        Ecdsa::PublicKey publicKey;
+        publicKey.Initialize(CryptoPP::ASN1::secp256r1(), CryptoPP::ECP::Point(CryptoPP::Integer(reinterpret_cast<const CryptoPP::byte*>(x.data()), x.size()),
+                                                                               CryptoPP::Integer(reinterpret_cast<const CryptoPP::byte*>(y.data()), y.size())));
+        CryptoPP::AutoSeededRandomPool random;
+        if (!publicKey.Validate(random, 3))
+            return false;
+
+        // Android Keystore produces DER signatures; Crypto++ verifies the fixed-width r || s form.
+        CryptoPP::byte    signature[64];
+        const std::size_t converted =
+            CryptoPP::DSAConvertSignatureFormat(signature, sizeof(signature), CryptoPP::DSA_P1363, reinterpret_cast<const CryptoPP::byte*>(derSignature.data()),
+                                                derSignature.size(), CryptoPP::DSA_DER);
+        if (converted != sizeof(signature))
+            return false;
+
+        const std::string     message = AndroidJoinMessage(nonce, ticketId);
+        const Ecdsa::Verifier verifier(publicKey);
+        return verifier.VerifyMessage(reinterpret_cast<const CryptoPP::byte*>(message.data()), message.size(), signature, sizeof(signature));
+    }
+    catch (const CryptoPP::Exception&)
+    {
+        return false;
+    }
+}
+
+bool CNeonIdentityTicketVerifier::VerifyAndConsume(const std::string& ticket, SNeonIdentityClaims& claims, std::string& error, bool requireAndroidAdmission,
+                                                   const SNeonAndroidJoinProof* androidProof)
 {
     claims = {};
     if (m_publicKeys.empty())
@@ -366,6 +430,20 @@ bool CNeonIdentityTicketVerifier::VerifyAndConsume(const std::string& ticket, SN
     std::string androidPolicy;
     if (ReadStringClaim(payload.Get(), "android_admission", androidPolicy) && androidPolicy == "hardware-key-v1")
     {
+        // An Android ticket is only as strong as the attested key it names. Without proof of that
+        // key at join, a phone's unused ticket could be replayed by any other client.
+        std::string keyX;
+        std::string keyY;
+        if (!ReadAndroidConfirmationKey(payload.Get(), keyX, keyY))
+        {
+            error = "Android ticket is not bound to an attested key";
+            return false;
+        }
+        if (!androidProof || !VerifyAndroidKeyPossession(keyX, keyY, androidProof->nonce, claims.ticketId, androidProof->signature))
+        {
+            error = "Android ticket key possession proof is missing or invalid";
+            return false;
+        }
         claims.isAndroid = true;
     }
 

@@ -48,5 +48,7 @@ fun main(args: Array<String>) {
         false
     }
     if (!valid) exitProcess(3)
-    println("verified")
+    // The issuer embeds this key in the ticket; the game server then requires a join-time
+    // signature from it, so the ticket cannot be used without the attested device key.
+    println("verified " + Base64.getEncoder().encodeToString(result.publicKey.encoded))
 }

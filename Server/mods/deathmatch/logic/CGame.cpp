@@ -35,6 +35,7 @@
 #include "CWeaponStatManager.h"
 #include "CPedSync.h"
 #include "CHTTPD.h"
+#include <cryptopp/osrng.h>
 #include "CBan.h"
 #include "CPlayerCamera.h"
 #include "CPacketTranslator.h"
@@ -1988,6 +1989,24 @@ void CGame::Packet_PlayerJoin(const GamePeer& Source)
         if (neonAuthMode != ENeonAuthMode::Disabled)
             pBitStream->WriteString(m_pMainConfig->GetNeonAuthServerId());
 
+        // android-required binds each Android ticket to its attested key. A fresh 32-byte nonce
+        // follows the server ID; the client signs it together with the ticket jti at join, so an
+        // unused ticket copied off a phone cannot be presented by another client.
+        if (neonAuthMode != ENeonAuthMode::Disabled && m_pMainConfig->RequiresAndroidAdmission())
+        {
+            const long long now = SharedUtil::GetModuleTickCount64();
+            for (auto iter = m_androidJoinNonces.begin(); iter != m_androidJoinNonces.end();)
+                iter = now - iter->second.second > 120000 ? m_androidJoinNonces.erase(iter) : std::next(iter);
+            if (m_androidJoinNonces.size() >= 4096)
+                m_androidJoinNonces.clear();
+
+            std::string                    nonce(CNeonIdentityTicketVerifier::ANDROID_JOIN_NONCE_LENGTH, '\0');
+            CryptoPP::AutoSeededRandomPool random;
+            random.GenerateBlock(reinterpret_cast<CryptoPP::byte*>(nonce.data()), nonce.size());
+            pBitStream->Write(nonce.data(), static_cast<int>(nonce.size()));
+            m_androidJoinNonces[Source] = {std::move(nonce), now};
+        }
+
         // Send and destroy the bitstream
         SendDirect(PACKET_ID_MOD_NAME, Source, pBitStream, false, PACKET_PRIORITY_HIGH, PACKET_RELIABILITY_RELIABLE_ORDERED);
         g_pNetServer->DeallocateNetServerBitStream(pBitStream);
@@ -2017,10 +2036,21 @@ void CGame::Packet_PlayerJoinData(CPlayerJoinDataPacket& Packet)
             return;
         }
 
+        // Each nonce answers exactly one join attempt.
+        SNeonAndroidJoinProof androidProof;
+        androidProof.signature = Packet.GetAndroidJoinSignature();
+        if (auto nonce = m_androidJoinNonces.find(Packet.GetSourceSocket()); nonce != m_androidJoinNonces.end())
+        {
+            if (SharedUtil::GetModuleTickCount64() - nonce->second.second <= 120000)
+                androidProof.nonce = std::move(nonce->second.first);
+            m_androidJoinNonces.erase(nonce);
+        }
+
         if (neonAuthMode != ENeonAuthMode::Disabled && hasNeonTicket)
         {
             std::string identityError;
-            if (!m_neonIdentityTicketVerifier.VerifyAndConsume(Packet.GetNeonIdentityTicket(), neonIdentity, identityError, m_pMainConfig->RequiresAndroidAdmission()))
+            if (!m_neonIdentityTicketVerifier.VerifyAndConsume(Packet.GetNeonIdentityTicket(), neonIdentity, identityError,
+                                                               m_pMainConfig->RequiresAndroidAdmission(), &androidProof))
             {
                 CLogger::LogPrintf("CONNECT: %s refused before player creation (Neon Identity: %s)\n", szNick, identityError.c_str());
                 RefusePendingConnection(Packet.GetSourceSocket(), "Your SA:O sign-in ticket is invalid or expired. Please reconnect.");

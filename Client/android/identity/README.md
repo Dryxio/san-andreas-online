@@ -2,7 +2,17 @@
 
 The [companion Android launcher](https://github.com/samuk190/mta-sa-neon-android/pull/6) implements the current game protocol, gameplay fixes and optional ticket client. For ordinary PC and Android play, use the [default server configuration](../../../Services/neon-identity/README.md#configure-the-game-server). The details below apply to verified Android-only servers.
 
-The proof helper uses the `org.mtamobile.identity` Kotlin package. Configure the issuer with the installed APK’s application ID and signer. The launcher contacts its trusted identity issuer using its existing session. HTTP 428 with `android_proof_required` starts one Keystore attestation on a worker thread. The client signs the domain string `neon-android-ticket-v1`, one zero byte and the raw 32-byte challenge with the fresh P-256 key. It sends the challenge, the leaf-first DER certificate chain and the DER ECDSA signature in one retry. Certificate and signature fields use ordinary padded Base64. The challenge uses unpadded Base64url. The launcher deletes the temporary key after producing the proof.
+The proof helper uses the `org.mtamobile.identity` Kotlin package. Configure the issuer with the installed APK’s application ID and signer. The launcher contacts its trusted identity issuer using its existing session. HTTP 428 with `android_proof_required` starts one Keystore attestation on a worker thread. The client signs the domain string `neon-android-ticket-v1`, one zero byte and the raw 32-byte challenge with the fresh P-256 key. It sends the challenge, the leaf-first DER certificate chain and the DER ECDSA signature in one retry. Certificate and signature fields use ordinary padded Base64. The challenge uses unpadded Base64url.
+
+### Join-time key proof
+
+The issued ticket names the attested public key in its `cnf.jwk` claim (RFC 7800), so the ticket alone does not admit a player. Keep the Keystore key until the join it was attested for has completed, then delete it.
+
+1. In an `android-required` server's mod-name reply (`PACKET_ID_MOD_NAME`), the server ID string is followed by 32 raw nonce bytes. A new nonce is issued for each connection and is valid for one join attempt within two minutes.
+2. Sign the domain string `neon-android-join-v1`, one zero byte, the 32 nonce bytes and the ASCII ticket `jti` with the attested key (`SHA256withECDSA`).
+3. Append the DER signature to `PACKET_ID_PLAYER_JOINDATA` as one more length-prefixed string immediately after the ticket.
+
+The server refuses an Android ticket without a valid signature for that connection's nonce, so a desktop client cannot use a phone's unused ticket.
 
 The launcher pins the issuer base URL in `NeonIdentityApi.BASE`. A private deployment needs a build configured for its own trusted HTTPS issuer and a session opened with that issuer. Never send a session token to a URL advertised by a game server.
 
