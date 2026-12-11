@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { importJWK, SignJWT, type JWK } from "jose";
 
+import type { AndroidKeyJwk } from "./android-admission.js";
 import type { NeonAccount } from "./model.js";
 
 export class TicketSigner {
@@ -31,10 +32,17 @@ export class TicketSigner {
         serverId: string,
         serverEndpoint: string,
         now: Date,
+        androidKey?: AndroidKeyJwk,
     ): Promise<{ ticket: string; expiresAt: Date }> {
         const issuedAt = Math.floor(now.getTime() / 1000);
         const expiresAt = new Date((issuedAt + this.ttlSeconds) * 1000);
-        const ticket = await new SignJWT({ discord_id: account.discordId, server_endpoint: serverEndpoint })
+        const ticket = await new SignJWT({
+            discord_id: account.discordId,
+            server_endpoint: serverEndpoint,
+            // An Android ticket names the attested key (RFC 7800 cnf). The game server only
+            // accepts it together with a join-time signature from that key.
+            ...(androidKey ? { android_admission: "hardware-key-v1", cnf: { jwk: androidKey } } : {}),
+        })
             .setProtectedHeader({ alg: "EdDSA", typ: "JWT", kid: this.keyId })
             .setIssuer(this.issuer)
             .setAudience(serverId)
