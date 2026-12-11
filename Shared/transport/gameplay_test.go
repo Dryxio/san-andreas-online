@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"net"
 	"testing"
 	"time"
 )
@@ -217,5 +218,75 @@ func TestGameplayLegacyPeerRejectsOversizedSend(t *testing.T) {
 	}
 	if got, err := client.ReadOrdered(); err != nil || got.Kind != 21 {
 		t.Fatalf("frame after rejected send: %v %v", got, err)
+	}
+}
+
+func TestGameplayCloseAfterFlushDeliversFinalFrames(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	client, server := openGameplayPair(t, ctx, prefaceV2)
+	// A rejection reason sent immediately before the server ends the session.
+	reason := Frame{Kind: 43, Bits: 4096 * 8, Payload: bytes.Repeat([]byte{0x42}, 4096)}
+	if err := server.SendOrdered(reason); err != nil {
+		t.Fatal(err)
+	}
+	closed := make(chan struct{})
+	go func() {
+		server.CloseAfterFlush(5 * time.Second)
+		close(closed)
+	}()
+	// The client reads only after the server has begun closing.
+	time.Sleep(200 * time.Millisecond)
+	got, err := client.ReadOrdered()
+	if err != nil || got.Kind != reason.Kind || !bytes.Equal(got.Payload, reason.Payload) {
+		t.Fatalf("final frame lost on close: kind=%d len=%d err=%v", got.Kind, len(got.Payload), err)
+	}
+	if _, err := client.ReadOrdered(); err == nil {
+		t.Fatal("stream stayed open after the server closed it")
+	}
+	// The client ending its side lets the server finish before the timeout.
+	client.Close()
+	select {
+	case <-closed:
+	case <-time.After(4 * time.Second):
+		t.Fatal("CloseAfterFlush waited for the full timeout after the peer closed")
+	}
+}
+
+func TestServeGameplayHandshakesConcurrently(t *testing.T) {
+	serverCA, installs := newAuthority(t), newAuthority(t)
+	ln, err := Listen("127.0.0.1:0", serverCA.issue(t, x509.ExtKeyUsageServerAuth), installs.roots)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	ready := ServeGameplay(ctx, ln, 5*time.Second, 8)
+	// A client that completes TLS but never opens its gameplay stream.
+	silent, err := Dial(ctx, ln.Addr().String(), "127.0.0.1", installs.issue(t, x509.ExtKeyUsageClientAuth), serverCA.roots)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer silent.CloseWithError(0, "")
+	time.Sleep(100 * time.Millisecond)
+	start := time.Now()
+	player, err := Dial(ctx, ln.Addr().String(), "127.0.0.1", installs.issue(t, x509.ExtKeyUsageClientAuth), serverCA.roots)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer player.CloseWithError(0, "")
+	go OpenGameplay(ctx, player)
+	select {
+	case accepted := <-ready:
+		defer accepted.Conn.CloseWithError(0, "")
+		if elapsed := time.Since(start); elapsed > 2*time.Second {
+			t.Fatalf("join waited %v behind a silent handshake", elapsed)
+		}
+		if accepted.Conn.RemoteAddr().(*net.UDPAddr).Port != player.LocalAddr().(*net.UDPAddr).Port {
+			t.Fatal("silent client was accepted")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("join was blocked by a silent handshake")
 	}
 }

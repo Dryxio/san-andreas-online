@@ -126,6 +126,24 @@ func (s *GameplaySession) CanSendOrdered(bits uint32) bool {
 
 func (s *GameplaySession) Close() error { return s.conn.CloseWithError(0, "") }
 
+// CloseAfterFlush ends the session without discarding reliable data already
+// written, such as a disconnect packet carrying the rejection reason. It closes
+// the send side of the ordered stream, then closes the connection once the peer
+// has closed it or the timeout has passed, giving QUIC time to deliver and
+// retransmit the final frames.
+func (s *GameplaySession) CloseAfterFlush(timeout time.Duration) {
+	s.writeMu.Lock()
+	s.ordered.Close()
+	s.writeMu.Unlock()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-s.conn.Context().Done():
+	case <-timer.C:
+	}
+	s.conn.CloseWithError(0, "")
+}
+
 // SendOrdered delivers one reliable message. Messages larger than MaxFrame
 // are split into consecutive frames while holding the stream, so no other
 // message can interleave with its pieces.

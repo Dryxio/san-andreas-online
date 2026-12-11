@@ -42,7 +42,15 @@ type listener struct {
 	net    *quic.Listener
 	ctx    context.Context
 	cancel context.CancelFunc
+	ready  <-chan transport.AcceptedGameplay
 }
+
+const (
+	// Concurrent gameplay handshakes per listener; more connections are refused.
+	maxPendingHandshakes = 64
+	// How long a closed peer may take to receive its final reliable frames.
+	closeFlushTimeout = 2 * time.Second
+)
 
 type update struct {
 	frame     transport.Frame
@@ -56,6 +64,7 @@ type peer struct {
 	packets     chan transport.Frame
 	outgoing    chan transport.Frame
 	updates     chan update
+	closing     chan struct{} // closed by NeonGameClose; the writer flushes, then ends the session
 	sendMu      sync.Mutex
 	queuedBytes int
 	pollMu      sync.Mutex
@@ -78,7 +87,7 @@ func findPeer(id C.uint64_t) *peer {
 func registerPeer(c *quic.Conn, game *transport.GameplaySession) C.uint64_t {
 	// A join streams hundreds of entity and resource packets at once. Sized so a
 	// burst waits for congestion control instead of closing the peer.
-	p := &peer{game: game, conn: c, packets: make(chan transport.Frame, 8), outgoing: make(chan transport.Frame, 8192), updates: make(chan update, 64)}
+	p := &peer{game: game, conn: c, packets: make(chan transport.Frame, 8), outgoing: make(chan transport.Frame, 8192), updates: make(chan update, 64), closing: make(chan struct{})}
 	go func() {
 		<-c.Context().Done()
 		log.Printf("neon gameplay: peer %s closed: %v", c.RemoteAddr(), context.Cause(c.Context()))
@@ -97,21 +106,43 @@ func registerPeer(c *quic.Conn, game *transport.GameplaySession) C.uint64_t {
 			}
 		}
 	}
+	send := func(f transport.Frame) bool {
+		if err := game.SendOrdered(f); err != nil {
+			// Later ordered messages depend on this one; end the session visibly.
+			log.Printf("neon gameplay: ordered send to %s failed: %v", c.RemoteAddr(), err)
+			c.CloseWithError(1, "gameplay ordered send failed")
+			return false
+		}
+		p.sendMu.Lock()
+		p.queuedBytes -= len(f.Payload)
+		p.sendMu.Unlock()
+		return true
+	}
 	go func() {
 		for {
 			select {
 			case <-c.Context().Done():
 				return
 			case f := <-p.outgoing:
-				if err := game.SendOrdered(f); err != nil {
-					// Later ordered messages depend on this one; end the session visibly.
-					log.Printf("neon gameplay: ordered send to %s failed: %v", c.RemoteAddr(), err)
-					c.CloseWithError(1, "gameplay ordered send failed")
+				if !send(f) {
 					return
 				}
-				p.sendMu.Lock()
-				p.queuedBytes -= len(f.Payload)
-				p.sendMu.Unlock()
+			case <-p.closing:
+				// The handle is gone, so nothing else is queued. Deliver what the game already
+				// sent (e.g. the disconnect reason) before ending the connection.
+				for {
+					select {
+					case f := <-p.outgoing:
+						if !send(f) {
+							return
+						}
+						continue
+					default:
+					}
+					break
+				}
+				game.CloseAfterFlush(closeFlushTimeout)
+				return
 			}
 		}
 	}()
@@ -199,7 +230,7 @@ func NeonGameListen(address, certificate, key, clientCA, config *C.char, out *C.
 	handles.Lock()
 	defer handles.Unlock()
 	handles.next++
-	handles.listeners[handles.next] = &listener{ln, lctx, stop}
+	handles.listeners[handles.next] = &listener{ln, lctx, stop, transport.ServeGameplay(lctx, ln, 3*time.Second, maxPendingHandshakes)}
 	return C.uint64_t(handles.next)
 }
 
@@ -215,8 +246,10 @@ func NeonGameStopListen(id C.uint64_t) {
 	}
 }
 
-// NeonGameAccept blocks on a worker. An invalid gameplay stream is rejected
-// and never yields a peer handle. StopListen interrupts pending accepts.
+// NeonGameAccept blocks on a worker until a client completes its gameplay
+// handshake. Handshakes run concurrently, so a slow client never delays
+// another join. An invalid gameplay stream is rejected and never yields a peer
+// handle. StopListen interrupts pending accepts.
 //
 //export NeonGameAccept
 func NeonGameAccept(id C.uint64_t) C.uint64_t {
@@ -226,18 +259,11 @@ func NeonGameAccept(id C.uint64_t) C.uint64_t {
 	if l == nil {
 		return 0
 	}
-	for {
-		c, err := l.net.Accept(l.ctx)
-		if err != nil {
-			return 0
-		}
-		ctx, cancel := context.WithTimeout(l.ctx, 3*time.Second)
-		game, err := transport.AcceptGameplay(ctx, c)
-		cancel()
-		if err == nil {
-			return registerPeer(c, game)
-		}
-		c.CloseWithError(1, "gameplay handshake failed")
+	select {
+	case a := <-l.ready:
+		return registerPeer(a.Conn, a.Session)
+	case <-l.ctx.Done():
+		return 0
 	}
 }
 
@@ -314,7 +340,8 @@ func NeonGameClose(id C.uint64_t) {
 	delete(handles.peers, uint64(id))
 	handles.Unlock()
 	if p != nil {
-		p.game.Close()
+		// Queued reliable frames, such as a disconnect reason, are still delivered.
+		close(p.closing)
 	}
 }
 
