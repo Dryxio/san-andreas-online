@@ -12,6 +12,7 @@
 #pragma once
 
 #include "CPacket.h"
+#include "../PlayerPlatform.h"
 #include "../../Config.h"
 
 class CPlayerJoinDataPacket final : public CPacket
@@ -36,6 +37,8 @@ public:
     const char* GetNick() { return m_strNick; };
     void        SetNick(const char* szNick) { m_strNick.AssignLeft(szNick, MAX_PLAYER_NICK_LENGTH); };
 
+    PlayerPlatform::Kind GetPlatformHint() const noexcept { return m_platformHint; }
+
     const MD5& GetPassword() { return m_Password; };
     void       SetPassword(const MD5& Password) { m_Password = Password; };
 
@@ -53,4 +56,6 @@ private:
     MD5            m_Password;
     CMtaVersion    m_strPlayerVersion;
     std::string    m_neonIdentityTicket;
+
+    PlayerPlatform::Kind m_platformHint = PlayerPlatform::Kind::Unknown;
 };

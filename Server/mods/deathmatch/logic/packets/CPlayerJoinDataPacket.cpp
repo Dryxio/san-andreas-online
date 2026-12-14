@@ -15,6 +15,7 @@
 bool CPlayerJoinDataPacket::Read(NetBitStreamInterface& BitStream)
 {
     m_neonIdentityTicket.clear();
+    m_platformHint = PlayerPlatform::Kind::Unknown;
 
     // Read out the stuff
     if (!BitStream.Read(m_usNetVersion) || !BitStream.Read(m_usMTAVersion))
@@ -47,6 +48,8 @@ bool CPlayerJoinDataPacket::Read(NetBitStreamInterface& BitStream)
             return false;
         if (m_neonIdentityTicket.size() > 4096)
             return false;
+
+        m_platformHint = PlayerPlatform::ReadHint(BitStream, m_usBitStreamVersion, m_strPlayerVersion.c_str());
 
         // Shrink string sizes to fit
         m_strNick = *m_strNick;

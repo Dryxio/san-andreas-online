@@ -14,6 +14,7 @@ class CPlayer;
 #pragma once
 
 #include "CPed.h"
+#include "PlayerPlatform.h"
 #include "CCommon.h"
 #include "CClient.h"
 #include "CElement.h"
@@ -100,6 +101,9 @@ public:
     void               SetPlayerVersion(const CMtaVersion& strPlayerVersion);
     const CMtaVersion& GetPlayerVersion() { return m_strPlayerVersion; };
     bool               ShouldIgnoreMinClientVersionChecks();
+
+    void                 SetPlatformHint(PlayerPlatform::Kind platform) noexcept { m_platformHint = platform; }
+    PlayerPlatform::Kind GetPlatformHint() const noexcept { return m_platformHint; }
 
     bool IsMuted() { return m_bIsMuted; };
     void SetMuted(bool bSetMuted) { m_bIsMuted = bSetMuted; };
@@ -374,6 +378,8 @@ private:
     bool           m_bIsLeavingServer;
     bool           m_bIsRedirecting;
     bool           m_bIsJoined;
+
+    PlayerPlatform::Kind m_platformHint = PlayerPlatform::Kind::Unknown;
 
     bool m_bNametagColorOverridden;
 

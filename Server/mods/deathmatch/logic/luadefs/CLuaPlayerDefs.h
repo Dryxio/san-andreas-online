@@ -48,6 +48,7 @@ public:
     LUA_DECLARE(GetPlayerIP);
     LUA_DECLARE(GetPlayerAccount);
     LUA_DECLARE(GetPlayerVersion);
+    LUA_DECLARE(GetPlayerPlatform);
     LUA_DECLARE(GetPlayerACInfo);
     static unsigned int GetPlayerScriptDebugLevel(CPlayer* const player);
 
