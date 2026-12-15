@@ -353,6 +353,11 @@ bool CKeyBinds::ProcessMessage(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lPara
     if (uMsg == WM_KEYDOWN && wParam == VK_ESCAPE && CServerBrowserWeb::HandleEscapeKey())
         return true;
 
+    // Capture ownership before key handlers can change focus. CEF may start an
+    // asynchronous clipboard read as soon as it receives the key down.
+    bool               scriptPaste = (uMsg == WM_KEYDOWN || uMsg == WM_SYSKEYDOWN) && wParam == 'V' && (GetKeyState(VK_CONTROL) & 0x8000);
+    CWebViewInterface* pendingPasteView = nullptr;
+
     // The native menu normally owns keyboard input. The Neon shell is itself
     // that menu, so let CEF receive navigation and text-entry events while it
     // is the active surface.
@@ -364,10 +369,24 @@ bool CKeyBinds::ProcessMessage(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lPara
             // observer. Stop before updating bind state or firing onClientKey.
             if (CServerBrowserWeb::CaptureSettingsInputMessage(uMsg, wParam, lParam))
                 return true;
-            CServerBrowserWeb::RouteInputMessage(uMsg, wParam, lParam);
+            if (CServerBrowserWeb::RouteInputMessage(uMsg, wParam, lParam))
+                scriptPaste = false;
         }
         else if (!m_pCore->IsMenuVisible())
-            g_pCore->GetWebCore()->ProcessInputMessage(uMsg, wParam, lParam);
+        {
+            auto* webCore = g_pCore->GetWebCore();
+            auto* view = scriptPaste ? webCore->GetFocusedWebView() : nullptr;
+            // Local resource views also support onClientPaste. Finish the native
+            // read before forwarding Ctrl+V. Remote views own their paste outright.
+            if (view && view->IsLocal())
+                pendingPasteView = view;
+            else
+            {
+                if (view)
+                    scriptPaste = false;
+                webCore->ProcessInputMessage(uMsg, wParam, lParam);
+            }
+        }
     }
 
     // Don't process Shift keys here, we have a hack for that
@@ -376,12 +395,20 @@ bool CKeyBinds::ProcessMessage(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lPara
 
     bool                bState;
     const SBindableKey* pKey = GetBindableFromMessage(uMsg, wParam, lParam, bState);
-    if (pKey)
-        return ProcessKeyStroke(pKey, bState);
+    const bool          handled = pKey && ProcessKeyStroke(pKey, bState, scriptPaste);
+
+    // A Lua handler can close the original view or focus another field. Never
+    // redirect a pending paste to the new target.
+    if (pendingPasteView && m_pCore->IsWebCoreLoaded() && !m_pCore->IsMenuVisible() && !m_pCore->GetConsole()->IsVisible() && !m_pCore->IsChatInputEnabled())
+    {
+        auto* webCore = m_pCore->GetWebCore();
+        if (webCore->GetFocusedWebView() == pendingPasteView)
+            webCore->ProcessInputMessage(uMsg, wParam, lParam);
+    }
 
     if (uMsg == WM_CHAR)
         return ProcessCharacter(wParam);
-    return false;
+    return handled;
 }
 
 void CKeyBinds::OnLoseFocus()
@@ -401,7 +428,7 @@ bool CKeyBinds::ProcessCharacter(WPARAM wChar)
     return m_CharacterKeyHandler && m_CharacterKeyHandler(wChar);
 }
 
-bool CKeyBinds::ProcessKeyStroke(const SBindableKey* pKey, bool bState)
+bool CKeyBinds::ProcessKeyStroke(const SBindableKey* pKey, bool bState, bool scriptPaste)
 {
     m_bProcessingKeyStroke = true;
     // If the console, chat input or menu is up, ignore any messages and unset
@@ -546,11 +573,17 @@ bool CKeyBinds::ProcessKeyStroke(const SBindableKey* pKey, bool bState)
         }
     }
 
-    if (bAllowed)
+    if (bAllowed && scriptPaste)
     {
-        // Check for pasting the clipboard
-        if (bState && strcmp(pKey->szKey, "v") == 0 && (GetKeyState(VK_CONTROL) & 0x8000))
-            OnPaste(SharedUtil::GetClipboardText());
+        // Reading the argument happens before OnPaste can reject it. Only the loaded
+        // game mod consumes this event, including for local resource browsers.
+        const auto* mod = m_pCore->GetModManager();
+        if (mod && mod->IsLoaded() && !m_pCore->IsMenuVisible() && !m_pCore->GetConsole()->IsInputActive())
+        {
+            auto* browser = m_pCore->IsWebCoreLoaded() ? m_pCore->GetWebCore()->GetFocusedWebView() : nullptr;
+            if (!browser || browser->IsLocal())
+                OnPaste(SharedUtil::GetClipboardText());
+        }
     }
 
     m_bProcessingKeyStroke = false;

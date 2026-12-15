@@ -38,7 +38,7 @@ public:
 
 protected:
     bool ProcessCharacter(WPARAM wChar);
-    bool ProcessKeyStroke(const SBindableKey* pKey, bool bState);
+    bool ProcessKeyStroke(const SBindableKey* pKey, bool bState, bool scriptPaste = false);
 
 public:
     void RemoveDeletedBinds();
