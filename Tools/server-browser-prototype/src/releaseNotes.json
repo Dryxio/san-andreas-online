@@ -2,6 +2,58 @@
   "schema": 1,
   "releases": [
     {
+      "build": 190,
+      "date": "2026-12-15",
+      "title": "Police and traffic",
+      "summary": "On servers with police enabled, street officers can chase and arrest you. Patrol cars can join in from two stars.",
+      "highlights": [
+        "Browse servers or use Quick Connect from the pause menu.",
+        "Fixed crashes on reconnect and on roads with missing links.",
+        "You’ll need an updated server to play online."
+      ],
+      "sections": [
+        {
+          "label": "On the streets",
+          "tone": "players",
+          "items": [
+            "Each player has their own wanted level. Servers can show stars above other players.",
+            "By default, getting busted costs you a fine and sends you to the nearest police station.",
+            "AI cyclists are less likely to get stuck riding in circles."
+          ]
+        },
+        {
+          "label": "Playing online",
+          "tone": "players",
+          "items": [
+            "Browse servers and Quick Connect are back in the pause menu.",
+            "Fixed a duplicate clipboard read when pasting a server password with Ctrl+V.",
+            "Fixed crashes involving disconnected road links, timed models on reconnect and entities removed during rendering.",
+            "Fixed the underwater haze in the south tunnel in San Fierro.",
+            "In-game menus and colour grids now scale with your resolution."
+          ]
+        },
+        {
+          "label": "Custom maps and NPCs",
+          "tone": "creators",
+          "items": [
+            "Add roads to the traffic network and import NPC-HLC routes, including junctions.",
+            "Load vehicle recordings from a resource and let GTA’s AI drive the route. Use setVehicleParkingBrake to keep parked cars on slopes.",
+            "NPCs can raise their hands with setPedHandsUp and carry pizza boxes with setPedCarryObject.",
+            "Use water.dat flags in createWater and map files to set visibility and depth independently."
+          ]
+        },
+        {
+          "label": "Running a server",
+          "tone": "servers",
+          "items": [
+            "Update the server and clients together. This build changes how water is synced.",
+            "Enable native-wanted-police for wanted levels and arrests. Run native-ped-traffic alongside it so street officers can join chases.",
+            "Use getProcessMemoryStats(true) for a faster check of virtual memory usage."
+          ]
+        }
+      ]
+    },
+    {
       "build": 189,
       "date": "2026-10-29",
       "title": "MTA Neon is now San Andreas Online",
