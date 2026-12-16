@@ -2,6 +2,27 @@
   "schema": 1,
   "releases": [
     {
+      "build": 191,
+      "date": "2026-12-16",
+      "title": "Interior crash fix",
+      "summary": "Fixed a crash introduced in build 190 that could close the game when you entered an interior.",
+      "highlights": [
+        "You can enter affected interiors again.",
+        "The fix also covers custom textures on other maps.",
+        "Servers running build 190 remain compatible."
+      ],
+      "sections": [
+        {
+          "label": "Custom maps and textures",
+          "tone": "creators",
+          "items": [
+            "Fixed a crash when a script read or replaced textures and the client unloaded a model it had temporarily loaded. This includes calls to engineGetModelTextures.",
+            "Existing scripts need no changes."
+          ]
+        }
+      ]
+    },
+    {
       "build": 190,
       "date": "2026-12-15",
       "title": "Police and traffic",

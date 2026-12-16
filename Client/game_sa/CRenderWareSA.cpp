@@ -790,8 +790,9 @@ void CRenderWareSA::GetModelTextureNames(std::vector<SString>& outNameList, usho
         outNameList.push_back((*iter)->name);
     }
 
+    // GTA reads a full 32-bit streaming index. A 16-bit function signature can leave stale upper bits in the x86 argument slot.
     if (bLoadedModel)
-        ((void(__cdecl*)(unsigned short))FUNC_RemoveModel)(usModelId);
+        pGame->GetStreaming()->RemoveModel(usModelId);
 }
 
 ////////////////////////////////////////////////////////////////
@@ -860,7 +861,7 @@ bool CRenderWareSA::GetModelTextures(std::vector<std::tuple<std::string, CPixels
     }
 
     if (bLoadedModel)
-        ((void(__cdecl*)(unsigned short))FUNC_RemoveModel)(usModelId);
+        pGame->GetStreaming()->RemoveModel(usModelId);
 
     return true;
 }
@@ -921,7 +922,7 @@ RwTexture* CRenderWareSA::AcquireModelTexture(ushort usModelId, const SString& s
         ++pResult->refs;
 
     if (bLoadedModel)
-        reinterpret_cast<void(__cdecl*)(unsigned short)>(FUNC_RemoveModel)(usModelId);
+        pGame->GetStreaming()->RemoveModel(usModelId);
 
     return pResult;
 }
