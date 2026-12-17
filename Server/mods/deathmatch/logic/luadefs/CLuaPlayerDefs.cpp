@@ -49,6 +49,7 @@ void CLuaPlayerDefs::LoadFunctions()
         {"getPlayerIP", GetPlayerIP},
         {"getPlayerAccount", GetPlayerAccount},
         {"getPlayerVersion", GetPlayerVersion},
+        {"getPlayerPlatform", GetPlayerPlatform},
         {"getPlayerACInfo", GetPlayerACInfo},
         {"resendPlayerModInfo", ResendPlayerModInfo},
         {"resendPlayerACInfo", ResendPlayerACInfo},
@@ -180,6 +181,7 @@ void CLuaPlayerDefs::AddClass(lua_State* luaVM)
     lua_classfunction(luaVM, "getTeam", "getPlayerTeam");
     lua_classfunction(luaVM, "getBlurLevel", "getPlayerBlurLevel");
     lua_classfunction(luaVM, "getVersion", "getPlayerVersion");
+    lua_classfunction(luaVM, "getPlatform", "getPlayerPlatform");
     lua_classfunction(luaVM, "getMoney", "getPlayerMoney");
     lua_classfunction(luaVM, "getAnnounceValue", "getPlayerAnnounceValue");
     lua_classfunction(luaVM, "getACInfo", "getPlayerACInfo");
@@ -189,6 +191,7 @@ void CLuaPlayerDefs::AddClass(lua_State* luaVM)
     lua_classfunction(luaVM, "getScriptDebugLevel", "getPlayerScriptDebugLevel");
 
     lua_classvariable(luaVM, "account", NULL, "getPlayerAccount");
+    lua_classvariable(luaVM, "platform", NULL, "getPlayerPlatform");
     lua_classvariable(luaVM, "cameraInterior", "setCameraInterior", "getCameraInterior");
     lua_classvariable(luaVM, "cameraMatrix", "setCameraMatrix", "getCameraMatrix");
     lua_classvariable(luaVM, "cameraTarget", "setCameraTarget", "getCameraTarget");
@@ -293,6 +296,23 @@ int CLuaPlayerDefs::GetPlayerIP(lua_State* luaVM)
     if (argStream.HasErrors())
         m_pScriptDebugging->LogCustom(luaVM, argStream.GetFullErrorMessage());
 
+    lua_pushboolean(luaVM, false);
+    return 1;
+}
+
+int CLuaPlayerDefs::GetPlayerPlatform(lua_State* luaVM)
+{
+    CPlayer*         pPlayer = nullptr;
+    CScriptArgReader argStream(luaVM);
+    argStream.ReadUserData(pPlayer);
+
+    if (!argStream.HasErrors())
+    {
+        lua_pushstring(luaVM, PlayerPlatform::Name(pPlayer->GetPlatformHint()));
+        return 1;
+    }
+
+    m_pScriptDebugging->LogCustom(luaVM, argStream.GetFullErrorMessage());
     lua_pushboolean(luaVM, false);
     return 1;
 }
