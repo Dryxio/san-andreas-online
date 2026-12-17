@@ -15,6 +15,7 @@
 bool CPlayerJoinDataPacket::Read(NetBitStreamInterface& BitStream)
 {
     m_neonIdentityTicket.clear();
+    m_androidJoinSignature.clear();
 
     // Read out the stuff
     if (!BitStream.Read(m_usNetVersion) || !BitStream.Read(m_usMTAVersion))
@@ -46,6 +47,14 @@ bool CPlayerJoinDataPacket::Read(NetBitStreamInterface& BitStream)
         if (BitStream.GetNumberOfUnreadBits() >= static_cast<int>(sizeof(unsigned short) * 8) && !BitStream.ReadString(m_neonIdentityTicket))
             return false;
         if (m_neonIdentityTicket.size() > 4096)
+            return false;
+
+        // Android clients answering an android-required join nonce append a
+        // DER signature made with the ticket's attested key.
+        if (!m_neonIdentityTicket.empty() && BitStream.GetNumberOfUnreadBits() >= static_cast<int>(sizeof(unsigned short) * 8) &&
+            !BitStream.ReadString(m_androidJoinSignature))
+            return false;
+        if (m_androidJoinSignature.size() > 80)
             return false;
 
         // Shrink string sizes to fit

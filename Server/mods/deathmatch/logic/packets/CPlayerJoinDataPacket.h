@@ -40,6 +40,7 @@ public:
     void       SetPassword(const MD5& Password) { m_Password = Password; };
 
     const std::string& GetNeonIdentityTicket() const noexcept { return m_neonIdentityTicket; }
+    const std::string& GetAndroidJoinSignature() const noexcept { return m_androidJoinSignature; }
 
     bool IsOptionalUpdateInfoRequired() { return m_bOptionalUpdateInfoRequired; }
 
@@ -53,4 +54,5 @@ private:
     MD5            m_Password;
     CMtaVersion    m_strPlayerVersion;
     std::string    m_neonIdentityTicket;
+    std::string    m_androidJoinSignature;
 };
